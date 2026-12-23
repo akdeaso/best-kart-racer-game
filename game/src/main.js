@@ -1,163 +1,149 @@
-// BALD — main loop and screens. Keyboard and mouse, static files, no
-// network. Every boost burns tyres you can never replace; every wall bends
-// your steering for good. 1,152 races, 24 tracks, 8 karts, 36 refits,
-// 48 faults — the catalogues under missions/, garage/ and damage/ count them.
-
-import { TRACKS, HEATS, raceAt, countRaces } from './missions/1152-races-24-tracks-6-heats.js';
-import { KARTS, REFITS } from './garage/8-karts-36-refits.js';
-import { buildTrack, makeKart, stepRace, useItem } from './race.js';
-import { drawRace, drawGarage, drawDebrief, W, H } from './render.js';
+// BALD boot: screens (title, race, garage, debrief), input, fixed-step loop.
+import { createRace, step, choose, useItem, results } from './race.js';
+import { W, H, drawWorld, drawHUD, drawTitle, drawGarage, drawDebrief, garageLayout } from './render.js';
+import { Sound } from './sound.js';
 import { applyShot } from './shots.js';
-import { unlockSound, engineSound, itemChime, boostRoar, wallThud, finishFanfare, toggleMute } from './sound.js';
+import { KARTS, REFITS, SLOTS } from './garage/8-karts-36-refits.js';
 
 const canvas = document.getElementById('game');
-canvas.width = W; canvas.height = H;
 const ctx = canvas.getContext('2d');
-const params = new URLSearchParams(location.search);
-const shot = params.get('shot');
+canvas.width = W; canvas.height = H;
+const sound = new Sound();
 
-const state = {
-  screen: 'cover', time: 0, countdown: 0, raceIndex: 0,
-  garageKart: 7, garageRefit: 14, decision: null, flash: '', flashAt: -9,
-  slicks: [], camera: { x: 0, y: 0, zoom: 0.95 }, order: [], lastFault: '',
-};
-const keys = {};
-let mouseSteer = 0, mouseDown = false;
+const G = { screen: 'title', trackIndex: 0, heatIndex: 0, kartId: 0, loadout: SLOTS.map(() => -1), race: null, results: null, cursor: { col: 0, row: 0 }, frozen: false, from: 'title' };
+try {
+  const saved = JSON.parse(localStorage.getItem('bald-garage') || 'null');
+  if (saved && KARTS[saved.kartId] && saved.loadout?.length === SLOTS.length) { G.kartId = saved.kartId; G.loadout = saved.loadout; }
+} catch { /* private mode: no saves */ }
+const persist = () => { try { localStorage.setItem('bald-garage', JSON.stringify({ kartId: G.kartId, loadout: G.loadout })); } catch { /* ignore */ } };
 
-function setupRace(raceIndex, keepTyre) {
-  const race = raceAt(raceIndex, KARTS.length);
-  state.raceIndex = raceIndex;
-  state.track = buildTrack(race.track);
-  state.heat = race.heat;
-  state.slicks = [];
-  state.decision = null;
-  state.playerFinished = false;
-  // Player always drives the chosen garage kart; rivals fill the other slots.
-  const order = KARTS.map((_, i) => i).filter((i) => i !== state.garageKart);
-  state.karts = [];
-  for (let slot = 0; slot < 8; slot++) {
-    const isPlayer = slot === 7;
-    const def = isPlayer ? KARTS[state.garageKart] : KARTS[order[slot]];
-    const kart = makeKart(def, slot, state.track, isPlayer, isPlayer ? state.garageRefit : slot * 5 + 2);
-    if (isPlayer && keepTyre != null) kart.tyre = keepTyre; // same bald tyres, next race
-    state.karts.push(kart);
-  }
-  state.player = state.karts[7];
-  state.order = [...state.karts];
-  state.camera.x = state.player.x; state.camera.y = state.player.y;
-  state.flash = `${race.label.toUpperCase()} — race ${raceIndex + 1} of ${countRaces(8).toLocaleString('en-US')}`;
-  state.flashAt = state.time;
+function newRace(attract) {
+  G.race = createRace({ trackIndex: G.trackIndex, heatIndex: G.heatIndex, kartId: G.kartId, loadout: G.loadout, attract });
+  if (attract) G.race.countdown = 0;
+  G.results = null;
 }
+function startRace() { newRace(false); G.screen = 'race'; }
+function toTitle() { G.screen = 'title'; newRace(true); }
 
-function startRace(keepTyre) {
-  setupRace(state.raceIndex, keepTyre);
-  state.screen = 'race';
-  state.countdown = shot ? 0 : 3;
-}
+const keys = new Set();
+const mouse = { down: false, x: W / 2, y: H / 2 };
+let useQueued = false;
 
-setupRace(0);
-if (shot) applyShot(shot, state);
-else state.screen = 'cover';
-
-addEventListener('keydown', (e) => {
-  unlockSound();
+window.addEventListener('keydown', (e) => {
+  sound.wake();
+  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(e.key)) e.preventDefault();
+  if (e.repeat) return;
+  keys.add(e.code);
   const k = e.key.toLowerCase();
-  keys[k] = true;
-  if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
-  if (k === 'm') toggleMute();
-  if (state.screen === 'cover') {
-    if (k === 'enter') startRace();
-    if (k === 'g') state.screen = 'garage';
-  } else if (state.screen === 'garage') {
-    if (k === 'arrowleft') state.garageKart = (state.garageKart + 7) % 8;
-    if (k === 'arrowright') state.garageKart = (state.garageKart + 1) % 8;
-    if (k === 'arrowup') state.garageRefit = (state.garageRefit + REFITS.length - 1) % REFITS.length;
-    if (k === 'arrowdown' || k === '2') state.garageRefit = (state.garageRefit + 1) % REFITS.length;
-    if (k === 'enter' || k === '1') startRace(); // [1] fit this refit & race
-  } else if (state.screen === 'race') {
-    if (state.decision && k === '1') { // burn it now
-      state.player.item = 'HOT AIR';
-      useItem(state, state.player); boostRoar();
-      state.decision = null; state.flashAt = state.time;
-    }
-    if (state.decision && k === '2') { // save rubber
-      state.flash = 'RUBBER SAVED — GRIP KEPT, ITEM KEPT';
-      state.flashAt = state.time; state.decision = null;
-    }
-    if (k === ' ') { if (state.player.item === 'HOT AIR') boostRoar(); state.useItemQueued = true; }
-    if (k === 'g') state.screen = 'garage';
+  if (k === 'm') { sound.toggle(); return; }
+  if (G.screen === 'race') {
+    if (e.key === '1') choose(G.race, G.race.player, true);
+    else if (e.key === '2') choose(G.race, G.race.player, false);
+    else if (e.key === ' ') useQueued = true;
+    else if (k === 'r') startRace();
+    else if (k === 'g') { G.from = 'race'; G.screen = 'garage'; }
+    else if (e.key === 'Escape') toTitle();
+  } else if (G.screen === 'title') {
+    if (e.key === 'Enter' || e.key === ' ') startRace();
+    else if (k === 'g') { G.from = 'title'; G.screen = 'garage'; }
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { G.trackIndex = (G.trackIndex + (e.key === 'ArrowRight' ? 1 : 23)) % 24; newRace(true); }
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { G.heatIndex = (G.heatIndex + (e.key === 'ArrowDown' ? 1 : 5)) % 6; newRace(true); }
+  } else if (G.screen === 'garage') garageKey(e.key);
+  else if (G.screen === 'debrief') {
     if (k === 'r') startRace();
-  } else if (state.screen === 'debrief') {
-    if (k === '1') { state.raceIndex = (state.raceIndex + 1) % countRaces(8); startRace(state.player.tyre); }
-    if (k === '2' || k === 'g') state.screen = 'garage';
-    if (k === 'enter') startRace();
+    else if (k === 'n') { G.heatIndex = (G.heatIndex + 1) % 6; if (G.heatIndex === 0) G.trackIndex = (G.trackIndex + 1) % 24; startRace(); }
+    else if (k === 'g') { G.from = 'title'; G.screen = 'garage'; }
+    else if (k === 't' || e.key === 'Escape') toTitle();
   }
 });
-addEventListener('keyup', (e) => { keys[e.key.toLowerCase()] = false; });
-canvas.addEventListener('pointerdown', (e) => {
-  unlockSound(); mouseDown = true;
-  const rect = canvas.getBoundingClientRect();
-  const x = (e.clientX - rect.left) / rect.width * W;
-  if (state.screen === 'cover') startRace();
-  else if (state.screen === 'garage') {
-    const col = Math.floor((x - 44) / 196);
-    if (col >= 0 && col < 4) state.garageKart = col + (e.clientY - rect.top > rect.height * 0.4 ? 4 : 0);
-    else startRace();
-  } else if (state.screen === 'debrief') { state.raceIndex = (state.raceIndex + 1) % countRaces(8); startRace(state.player.tyre); }
-  else if (state.screen === 'race') state.useItemQueued = true;
-});
-addEventListener('pointerup', () => { mouseDown = false; mouseSteer = 0; });
-canvas.addEventListener('pointermove', (e) => {
-  if (!mouseDown || state.screen !== 'race') return;
-  const rect = canvas.getBoundingClientRect();
-  mouseSteer = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
-});
+window.addEventListener('keyup', (e) => keys.delete(e.code));
 
-let last = performance.now(), faultSeen = '';
+function garageKey(key) {
+  const c = G.cursor;
+  if (key === 'ArrowUp') c.row = Math.max(0, c.row - 1);
+  else if (key === 'ArrowDown') c.row = Math.min(c.col === 0 ? 7 : 5, c.row + 1);
+  else if (key === 'ArrowLeft') { c.col = Math.max(0, c.col - 1); c.row = Math.min(c.row, c.col === 0 ? 7 : 5); }
+  else if (key === 'ArrowRight') { c.col = Math.min(6, c.col + 1); c.row = Math.min(c.row, 5); }
+  else if (key === 'Enter' || key === ' ') pick(c.col, c.row);
+  else if (key === 'g' || key === 'G' || key === 'Escape') {
+    persist();
+    if (G.from === 'race') startRace(); else toTitle();
+  }
+}
+
+function pick(col, row) {
+  if (col === 0) G.kartId = row;
+  else {
+    const r = REFITS[(col - 1) * 6 + row];
+    G.loadout[r.slot] = G.loadout[r.slot] === r.id ? -1 : r.id;
+  }
+  sound.play('crate');
+  persist();
+}
+
+const toCanvas = (e) => { const b = canvas.getBoundingClientRect(); return { x: ((e.clientX - b.left) / b.width) * W, y: ((e.clientY - b.top) / b.height) * H }; };
+canvas.addEventListener('mousedown', (e) => {
+  sound.wake();
+  const p = toCanvas(e);
+  Object.assign(mouse, p, { down: true });
+  if (G.screen === 'title') startRace();
+  else if (G.screen === 'debrief') startRace();
+  else if (G.screen === 'garage') {
+    const L = garageLayout();
+    for (const b of [...L.karts, ...L.refits]) if (p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h) { G.cursor = { col: b.col, row: b.row }; pick(b.col, b.row); }
+  } else if (G.screen === 'race') useQueued = true;
+});
+canvas.addEventListener('mousemove', (e) => Object.assign(mouse, toCanvas(e)));
+window.addEventListener('mouseup', () => { mouse.down = false; });
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+function readInput() {
+  const on = (...c) => c.some((x) => keys.has(x));
+  let steer = (on('KeyD', 'ArrowRight') ? 1 : 0) - (on('KeyA', 'ArrowLeft') ? 1 : 0);
+  if (mouse.down) steer = Math.max(-1, Math.min(1, (mouse.x - W / 2) / (W * 0.22)));
+  const input = { throttle: on('KeyW', 'ArrowUp') || mouse.down ? 1 : 0, brake: on('KeyS', 'ArrowDown'), steer, drift: on('ShiftLeft', 'ShiftRight'), use: useQueued };
+  useQueued = false;
+  return input;
+}
+
+const DT = 1 / 60;
+let last = performance.now(), acc = 0;
 function frame(now) {
-  const dt = Math.min(0.033, (now - last) / 1000);
+  acc = Math.min(acc + (now - last) / 1000, 0.25);
   last = now;
-  if (!shot) {
-    state.time += dt;
-    if (state.screen === 'race' || state.screen === 'cover') {
-      if (state.countdown > 0) state.countdown -= dt;
-      else if (state.screen === 'race') {
-        const input = {
-          up: keys.w || keys.arrowup || mouseDown,
-          down: keys.s || keys.arrowdown,
-          left: keys.a || keys.arrowleft || mouseSteer < -0.25,
-          right: keys.d || keys.arrowright || mouseSteer > 0.25,
-          drift: keys.shift,
-          useItem: state.useItemQueued,
-        };
-        state.useItemQueued = false;
-        if (state.decision && state.time - state.decision.at > 6) state.decision = null;
-        const hadItem = state.player.item;
-        stepRace(state, dt, input);
-        if (!hadItem && state.player.item) itemChime();
-        if (state.lastFault && state.lastFault !== faultSeen) {
-          faultSeen = state.lastFault;
-          state.flash = `WALL — ${state.lastFault.toUpperCase()}: STEERING BENT FOR GOOD`;
-          state.flashAt = state.time; wallThud();
-        }
-        if (state.playerFinished && state.screen === 'race') {
-          state.screen = 'debrief'; finishFanfare();
-        }
-        engineSound(Math.abs(state.player.speed) / 560, state.player.boost > 0);
-      }
-      // Camera leans ahead of the kart so the next corner is in frame.
-      const p = state.player;
-      state.camera.x += (p.x + Math.cos(p.angle) * 90 - state.camera.x) * Math.min(1, dt * 4);
-      state.camera.y += (p.y + Math.sin(p.angle) * 90 - state.camera.y) * Math.min(1, dt * 4);
+  if (!G.frozen) {
+    while (acc >= DT) {
+      acc -= DT;
+      if (G.screen === 'race' || G.screen === 'title') step(G.race, DT, readInput());
+      if (G.screen === 'title' && G.race.t > 70) newRace(true);
+    }
+    if (G.screen === 'race') {
+      for (const ev of G.race.events) sound.play(ev);
+      G.race.events.length = 0;
+      const P = G.race.player;
+      sound.setEngine(P.speed || 0, P.boost > 0, true);
+      if (G.race.over) { G.results = results(G.race); G.screen = 'debrief'; }
+    } else {
+      if (G.race) G.race.events.length = 0;
+      sound.setEngine(0, false, false);
     }
   }
-  if (state.screen === 'garage') drawGarage(ctx, state);
-  else if (state.screen === 'debrief') drawDebrief(ctx, state);
-  else drawRace(ctx, state);
+  render();
   requestAnimationFrame(frame);
 }
-requestAnimationFrame(frame);
 
-// Catalogue sanity, visible in the console and the dossier outline alike:
-// 24 tracks x 6 heats x 8 karts = 1,152 races; 36 refits; 48 faults.
-console.log(`BALD: ${TRACKS.length} tracks, ${HEATS.length} heats, ${KARTS.length} karts, ${countRaces(8)} races, ${REFITS.length} refits`);
+function render() {
+  if (G.screen === 'garage') drawGarage(ctx, G);
+  else if (G.screen === 'debrief') drawDebrief(ctx, G);
+  else {
+    drawWorld(ctx, G.race);
+    if (G.screen === 'race') drawHUD(ctx, G);
+    else drawTitle(ctx, G);
+  }
+}
+
+const shot = new URLSearchParams(location.search).get('shot');
+if (shot) applyShot(G, shot);
+else toTitle();
+window.BALD = G;
+requestAnimationFrame(frame);

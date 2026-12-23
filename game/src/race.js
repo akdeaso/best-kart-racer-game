@@ -1,251 +1,285 @@
-// BALD race engine: a seeded closed salt-pan circuit, 8 karts on a grid,
-// drift-and-boost handling where boost burns irreplaceable tyre tread and
-// every wall bends the steering for good. Items, laps, positions, finish.
+// BALD race simulation: karts on a closed centreline, walls that bend steering for good,
+// tread that only goes down, crates that ask you to spend it.
+import { TRACKS, HEATS, centreline, mulberry32 } from './missions/1152-races-24-tracks-6-heats.js';
+import { KARTS, REFITS, SLOTS, kartStats } from './garage/8-karts-36-refits.js';
+import { newLedger, addFault, ledgerEffect, WALL_PARTS, TREAD_PARTS, RUN_PARTS } from './damage/12-parts-48-faults.js';
 
-import { kartStats, refitById } from './garage/8-karts-36-refits.js';
-import { wallFault } from './damage/12-parts-48-faults.js';
+export const ITEMS = ['HOT AIR', 'TAR CAKE', 'BRAKE DUST'];
+export const BURN = { boost: 4.4, drift: 1.5 }; // % tread per second while boosting / drifting
+export const BOOST_TIME = 1.3, PAD_TIME = 0.75, CRATE_TTL = 3.2;
+const KR = 10, TREAD_MARKS = [75, 50, 25, 8];
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 
-export const WORLD = { samples: 720, halfWidth: 118 };
+export const burnScale = (k) => (100 / k.st.budget) * (1 + k.st.boostBurn);
+export const burnCost = (k, secs = BOOST_TIME) => BURN.boost * secs * burnScale(k);
+export const shownLap = (R, k) => clamp(Math.floor(k.dist / R.line.L) + 1, 1, R.laps);
 
-function mulberry(seed) {
-  let a = seed >>> 0;
-  return () => {
-    a |= 0; a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+export function createRace(o) {
+  const track = TRACKS[o.trackIndex], heat = HEATS[o.heatIndex], line = centreline(track);
+  const rnd = mulberry32(o.seed ?? ((track.seed * 31 + o.heatIndex * 977 + o.kartId * 13) >>> 0));
+  const others = KARTS.map((k) => k.id).filter((id) => id !== o.kartId);
+  const R = { track, heat, line, karts: [], crates: [], hazards: [], fx: [], events: [], t: 0, countdown: 3.2, rnd, over: false, endT: 0, laps: track.laps, attract: !!o.attract };
+  for (let slot = 0; slot < 8; slot++) {
+    const me = slot === 5;
+    const id = me ? o.kartId : others.shift();
+    const loadout = me ? o.loadout : SLOTS.map((_, si) => (rnd() < 0.5 ? si * 6 + Math.floor(rnd() * 6) : -1));
+    const st = kartStats(id, loadout);
+    const k = {
+      id, name: KARTS[id].name, colour: KARTS[id].colour, player: me && !R.attract, ai: !me || R.attract, st,
+      x: 0, y: 0, a: 0, vx: 0, vy: 0, idx: 0, dist: 0, sPrev: 0, tread: st.startTread, bend: 0, ledger: newLedger(), fxm: ledgerEffect(newLedger()),
+      faults: [], marks: 0, boost: 0, slow: 0, spin: 0, item: null, crate: null, finished: false, time: 0, place: slot + 1, slot,
+      hitCd: 0, padCd: 0, drift: false, driftT: 0, burned: 0, saved: 0, hits: 0, itemT: 1 + rnd() * 2,
+      lane: (slot % 2 ? 1 : -1) * (8 + rnd() * 22), skill: me && !R.attract ? 1 : heat.pace * (0.955 + rnd() * 0.04), mood: rnd(),
+    };
+    placeKart(R, k, -36 - Math.floor(slot / 2) * 44 - (slot % 2) * 14, slot % 2 ? 28 : -28);
+    R.karts.push(k);
+  }
+  R.player = R.karts[5];
+  const mix = heat.crateMix;
+  for (const idx of line.rows) for (let c = 0; c < 4; c++) {
+    const lat = (c - 1.5) * line.halfW * 0.48;
+    const p = line.pts[idx];
+    const u = rnd(), item = u < mix[0] ? 0 : u < mix[0] + mix[1] ? 1 : 2;
+    R.crates.push({ idx, lat, x: p.x - p.ty * lat, y: p.y + p.tx * lat, item, gone: new Array(8).fill(0) });
+  }
+  R.pads = line.pads.map((pd) => { const p = line.pts[pd.idx]; return { ...pd, x: p.x - p.ty * pd.lat, y: p.y + p.tx * pd.lat, a: Math.atan2(p.ty, p.tx) }; });
+  rank(R);
+  return R;
 }
 
-// Closed Catmull-Rom loop through seeded control points: every catalogue
-// track is a different circuit, stretched and lobed by its modifiers.
-export function buildTrack(track) {
-  const rnd = mulberry(track.seed * 7919);
-  const n = 11;
-  const ctrl = [];
-  for (let i = 0; i < n; i++) {
-    const a = (i / n) * Math.PI * 2;
-    const r = 860 + Math.sin(a * Math.min(track.lobes, 6) + track.seed) * 135 + (rnd() - 0.5) * 130;
-    ctrl.push({ x: Math.cos(a) * r * (0.82 + track.stretch * 0.24), y: Math.sin(a) * r * 0.86 });
-  }
-  const pts = [];
-  for (let i = 0; i < WORLD.samples; i++) {
-    const t = (i / WORLD.samples) * n;
-    const i0 = Math.floor(t) % n, f = t - Math.floor(t);
-    const p0 = ctrl[(i0 + n - 1) % n], p1 = ctrl[i0], p2 = ctrl[(i0 + 1) % n], p3 = ctrl[(i0 + 2) % n];
-    const cr = (a, b, c, d) => 0.5 * ((2 * b) + (-a + c) * f + (2 * a - 5 * b + 4 * c - d) * f * f + (-a + 3 * b - 3 * c + d) * f * f * f);
-    pts.push({ x: cr(p0.x, p1.x, p2.x, p3.x), y: cr(p0.y, p1.y, p2.y, p3.y) });
-  }
-  let length = 0;
-  for (let i = 0; i < pts.length; i++) {
-    const a = pts[i], b = pts[(i + 1) % pts.length];
-    a.tx = b.x - a.x; a.ty = b.y - a.y;
-    const d = Math.hypot(a.tx, a.ty) || 1;
-    a.tx /= d; a.ty /= d; a.nx = -a.ty; a.ny = a.tx; a.s = length; length += d;
-  }
-  // Item rows and boost pads at fixed fractions, so a lap can be learned.
-  const items = [];
-  for (const frac of [0.14, 0.38, 0.62, 0.86, 0.95]) {
-    for (const lane of [-0.55, 0, 0.55]) items.push({ at: Math.floor(frac * pts.length), lane, taken: 0 });
-  }
-  const pads = [0.27, 0.52, 0.76].map((frac) => ({ at: Math.floor(frac * pts.length), lane: frac === 0.52 ? 0.45 : -0.45 }));
-  return { pts, length, items, pads, track };
+// Put a kart at race distance `dist` and lateral offset `lat`, facing along the track.
+export function placeKart(R, k, dist, lat) {
+  const { pts, n, step, L } = R.line;
+  const s = ((dist % L) + L) % L, i = Math.floor(s / step) % n, p = pts[i];
+  k.idx = i; k.dist = dist; k.sPrev = s;
+  k.x = p.x + p.tx * (s - p.s) - p.ty * lat;
+  k.y = p.y + p.ty * (s - p.s) + p.tx * lat;
+  k.a = Math.atan2(p.ty, p.tx);
 }
 
-export function pointAt(track, index, lane = 0) {
-  const p = track.pts[((Math.round(index) % WORLD.samples) + WORLD.samples) % WORLD.samples];
-  return { x: p.x + p.nx * lane * WORLD.halfWidth, y: p.y + p.ny * lane * WORLD.halfWidth, p };
-}
-
-// Nearest centreline sample near a hint index (karts never teleport).
-export function nearest(track, x, y, hint) {
-  let best = hint, bd = Infinity;
-  for (let k = -40; k <= 40; k++) {
-    const i = (((hint + k) % WORLD.samples) + WORLD.samples) % WORLD.samples;
-    const p = track.pts[i];
-    const d = (p.x - x) ** 2 + (p.y - y) ** 2;
-    if (d < bd) { bd = d; best = i; }
+function locate(line, k) {
+  let best = k.idx, bd = Infinity;
+  for (let d = -8; d <= 16; d++) {
+    const i = (k.idx + d + line.n) % line.n, p = line.pts[i];
+    const dd = (p.x - k.x) ** 2 + (p.y - k.y) ** 2;
+    if (dd < bd) { bd = dd; best = i; }
   }
-  const p = track.pts[best];
-  const lateral = (x - p.x) * p.nx + (y - p.y) * p.ny;
-  return { index: best, lateral, dist: Math.sqrt(bd) };
+  k.idx = best;
+  const p = line.pts[best], dx = k.x - p.x, dy = k.y - p.y;
+  return { p, lat: -p.ty * dx + p.tx * dy, s: p.s + p.tx * dx + p.ty * dy };
 }
 
-export function makeKart(def, slot, track, isPlayer, refitId) {
-  const row = Math.floor(slot / 2), col = slot % 2;
-  const at = pointAt(track, WORLD.samples - 26 - row * 17, col === 0 ? -0.42 : 0.42);
-  return {
-    def, slot, isPlayer, x: at.x, y: at.y,
-    angle: Math.atan2(at.p.ty, at.p.tx), vx: 0, vy: 0, speed: 0,
-    hint: WORLD.samples - 26 - row * 17, lap: 1, progress: -26 - row * 17,
-    tyre: 1, bend: 0, faults: [], item: null, boost: 0, spin: 0, drift: 0,
-    finished: 0, lapTime: 0, bestLap: 0, lane: col === 0 ? -0.42 : 0.42,
-    stats: kartStats(def, refitById(refitId ?? slot * 5)),
-    aiPhase: slot * 1.7, wallCooldown: 0,
-  };
+export function rank(R) {
+  R.order = [...R.karts].sort((a, b) => (a.finished && b.finished ? a.time - b.time : a.finished ? -1 : b.finished ? 1 : b.dist - a.dist));
+  R.order.forEach((k, i) => { k.place = i + 1; });
 }
 
-const ITEMS = ['HOT AIR', 'TAR CAKE', 'BRAKE DUST'];
+function hurt(R, k, part, why) {
+  const f = addFault(k.ledger, part);
+  k.fxm = ledgerEffect(k.ledger);
+  k.faults.push({ ...f, why, lap: shownLap(R, k) });
+  if (k.player) R.events.push('fault');
+}
 
-export function stepRace(state, dt, input) {
-  const { track, karts, heat } = state;
-  state.time += dt;
-  for (const k of karts) {
-    k.wallCooldown = Math.max(0, k.wallCooldown - dt);
-    k.boost = Math.max(0, k.boost - dt);
-    if (k.finished) { k.speed *= 0.98; moveKart(state, k, dt); continue; }
-    if (k.spin > 0) {
-      k.spin -= dt; k.angle += dt * 9; k.speed *= 0.94; moveKart(state, k, dt); continue;
-    }
-    const grip = (0.45 + 0.55 * k.tyre) * k.stats.grip * track.track.grip;
-    if (k.isPlayer) drivePlayer(state, k, dt, input, grip);
-    else driveAi(state, k, dt, grip);
-    // Tyre wear: speed and drift scrub tread; boost burns it outright.
-    const scrub = (Math.abs(k.speed) / 520) * (k.drift ? 2.6 : 0.55) + (k.boost > 0 ? 5.2 : 0);
-    k.tyre = Math.max(0.02, k.tyre - scrub * 0.0009 * k.stats.wear * heat.wear * dt * 10);
-    moveKart(state, k, dt);
-    updateProgress(state, k);
-    pickups(state, k);
+function aiControl(R, k) {
+  const { pts, n } = R.line;
+  const f = k.vx * Math.cos(k.a) + k.vy * Math.sin(k.a);
+  const ahead = pts[(k.idx + 7 + Math.floor(Math.abs(f) / 28)) % n];
+  const far = pts[(k.idx + 26) % n], near = pts[k.idx];
+  const curve = Math.abs(wrap(Math.atan2(far.ty, far.tx) - Math.atan2(near.ty, near.tx)));
+  // Wilder drivers (high mood) swing wide and kiss the walls, so rivals bend and fault too.
+  const lane = clamp(k.lane + Math.sin(R.t * 0.4 + k.mood * 6) * (10 + 26 * k.mood), -R.line.halfW * 1.05, R.line.halfW * 1.05);
+  const tx = ahead.x - ahead.ty * lane, ty = ahead.y + ahead.tx * lane;
+  const diff = wrap(Math.atan2(ty - k.y, tx - k.x) - k.a);
+  const fast = f > k.st.top * 0.78;
+  const c = { throttle: curve > 1.15 && fast ? 0.2 : 1, brake: curve > 1.5 && fast, steer: clamp(diff * 2.6, -1, 1), drift: false, use: false };
+  c.drift = curve > 0.75 && f > 200 && k.tread > 22 + 30 * (1 - k.mood) && k.mood > 0.35;
+  k.itemT -= 1 / 60;
+  if (k.item !== null && k.itemT <= 0) {
+    k.itemT = 0.8 + R.rnd() * 1.5;
+    if (k.item === 0) c.use = k.tread > 18 && curve < 0.5;
+    else if (k.item === 1) c.use = R.karts.some((o) => o !== k && k.dist - o.dist > 20 && k.dist - o.dist < 160);
+    else c.use = R.karts.some((o) => o !== k && o.dist - k.dist > 30 && o.dist - k.dist < 650);
   }
-  // Kart-on-kart: a nudge, never a pass-through.
-  for (let i = 0; i < karts.length; i++) for (let j = i + 1; j < karts.length; j++) {
-    const a = karts[i], b = karts[j];
-    const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy);
-    if (d > 0 && d < 44) {
-      const push = (44 - d) / 2, ux = dx / d, uy = dy / d;
-      a.x -= ux * push; a.y -= uy * push; b.x += ux * push; b.y += uy * push;
-      const slower = a.speed < b.speed ? a : b;
-      slower.speed *= 0.92;
-    }
-  }
-  const sorted = [...karts].sort((a, b) => (b.lap * WORLD.samples + b.progress) - (a.lap * WORLD.samples + a.progress));
-  sorted.forEach((k, i) => { k.position = i + 1; });
-  state.order = sorted;
+  return c;
 }
 
-function drivePlayer(state, k, dt, input, grip) {
-  const top = 545 * k.stats.speed * (k.boost > 0 ? 1.38 * k.stats.boost : 1);
-  if (input.up) k.speed += 330 * dt * (1 - k.speed / (top * 1.15));
-  else k.speed -= 90 * dt;
-  if (input.down) k.speed -= 420 * dt;
-  k.speed = Math.max(-120, Math.min(top, k.speed));
-  const steer = (input.left ? -1 : 0) + (input.right ? 1 : 0);
-  k.drift = input.drift && Math.abs(k.speed) > 180 ? 1 : 0;
-  // The bend is permanent: the kart pulls to one side until the flag.
-  const turn = steer * (k.drift ? 2.55 : 1.85) * grip + k.bend * 7;
-  k.angle += turn * dt * Math.min(1, Math.abs(k.speed) / 220) * Math.sign(k.speed || 1);
-  k.steerVis = steer;
-  if (input.useItem && k.item) useItem(state, k);
-}
-
-function driveAi(state, k, dt, grip) {
-  const look = pointAt(state.track, k.hint + 46 + k.speed * 0.07, k.lane * 0.7 + Math.sin(state.time * 0.3 + k.aiPhase) * 0.22);
-  const want = Math.atan2(look.y - k.y, look.x - k.x);
-  let diff = want - k.angle;
-  while (diff > Math.PI) diff -= Math.PI * 2;
-  while (diff < -Math.PI) diff += Math.PI * 2;
-  k.angle += Math.max(-2.5, Math.min(2.5, diff * 3.6)) * Math.max(0.72, grip) * dt + k.bend * 5 * dt;
-  k.steerVis = Math.max(-1, Math.min(1, diff * 2));
-  const rubber = 1 + Math.max(-0.06, Math.min(0.09, (state.player.progress - k.progress) / 9000));
-  // Brake for the corner the centreline is about to make, like a driver.
-  const here = state.track.pts[k.hint], ahead = state.track.pts[(k.hint + 64) % WORLD.samples];
-  const curve = Math.abs(Math.atan2(ahead.ty, ahead.tx) - Math.atan2(here.ty, here.tx));
-  const corner = Math.min(curve, Math.PI * 2 - curve);
-  const top = 485 * k.stats.speed * rubber * (k.boost > 0 ? 1.32 : 1) * (1 - Math.min(0.42, corner * 0.34));
-  k.speed += (k.speed > top ? -340 : 300) * dt;
-  k.speed = Math.max(120, Math.min(top, k.speed));
-  k.drift = Math.abs(diff) > 0.5 && k.speed > 300 ? 1 : 0;
-  if (k.item && Math.random() < dt * 0.25) useItem(state, k);
-  if (Math.random() < dt * 0.012 && k.tyre > 0.45) { k.boost = 1.1; k.tyre = Math.max(0.02, k.tyre - 0.045); }
-}
-
-function moveKart(state, k, dt) {
-  const fx = Math.cos(k.angle), fy = Math.sin(k.angle);
-  // Velocity blends toward heading by grip: bald tyres slide wide.
-  const grip = 0.35 + 0.65 * k.tyre;
-  k.vx += (fx * k.speed - k.vx) * Math.min(1, dt * (k.drift ? 2.2 : 6 * grip));
-  k.vy += (fy * k.speed - k.vy) * Math.min(1, dt * (k.drift ? 2.2 : 6 * grip));
-  k.x += k.vx * dt; k.y += k.vy * dt;
-  const near = nearest(state.track, k.x, k.y, k.hint);
-  k.hint = near.index; k.lateral = near.lateral;
-  if (Math.abs(near.lateral) > WORLD.halfWidth + 26) {
-    // Salt shoulder: heavy drag, then the tyre-stack wall itself.
-    k.speed *= 1 - dt * 1.6;
-    if (Math.abs(near.lateral) > WORLD.halfWidth + 62) {
-      const p = state.track.pts[near.index];
-      const side = Math.sign(near.lateral);
-      k.x = p.x + p.nx * side * (WORLD.halfWidth + 58);
-      k.y = p.y + p.ny * side * (WORLD.halfWidth + 58);
-      if (k.wallCooldown <= 0 && Math.abs(k.speed) > 90) {
-        const fault = wallFault(Math.abs(k.speed), side);
-        k.faults.push(fault);
-        k.bend += side * fault.pull * k.stats.bend; // bent for good
-        k.tyre = Math.max(0.02, k.tyre - 0.02);
-        k.wallCooldown = 2.5;
-        if (k.isPlayer) state.lastFault = fault.name;
-      }
-      k.speed *= 0.45;
-      k.vx *= 0.4; k.vy *= 0.4;
-    }
-  }
-}
-
-function updateProgress(state, k) {
-  const prev = k.progress;
-  let p = k.hint;
-  if (prev > WORLD.samples - 90 && p < 90) { // crossed the line forward
-    k.lap += 1;
-    if (k.lapTime > 0) k.bestLap = k.bestLap ? Math.min(k.bestLap, k.lapTime) : k.lapTime;
-    k.lapTime = 0;
-    if (k.lap > state.heat.laps && !k.finished) {
-      k.finished = state.time;
-      if (k.isPlayer) state.playerFinished = true;
-    }
-  }
-  if (prev < 90 && p > WORLD.samples - 90) k.lap = Math.max(1, k.lap - 1);
-  k.progress = p;
-  k.lapTime += 1 / 60;
-}
-
-function pickups(state, k) {
-  for (const it of state.track.items) {
-    if (it.taken > state.time) continue;
-    const pos = pointAt(state.track, it.at, it.lane);
-    if (Math.hypot(pos.x - k.x, pos.y - k.y) < 46 && !k.item) {
-      k.item = ITEMS[Math.floor(Math.random() * ITEMS.length * Math.min(1.2, k.stats.luck)) % ITEMS.length];
-      it.taken = state.time + 9;
-      if (k.isPlayer) state.decision = { kind: 'item', at: state.time };
-    }
-  }
-  for (const pad of state.track.pads) {
-    const pos = pointAt(state.track, pad.at, pad.lane);
-    if (Math.hypot(pos.x - k.x, pos.y - k.y) < 52 && k.boost <= 0) {
-      k.boost = 1.25;
-      k.tyre = Math.max(0.02, k.tyre - 0.055 * k.stats.wear); // pads burn rubber too
-      if (k.isPlayer) state.flash = 'BOOST PAD — TYRE BURNED';
-    }
-  }
-  for (const slick of state.slicks) {
-    if (slick.owner !== k && Math.hypot(slick.x - k.x, slick.y - k.y) < 40 && k.spin <= 0) {
-      k.spin = 1.15; slick.dead = true;
-      if (k.isPlayer) state.flash = 'TAR CAKE — SPUN ONCE';
-    }
-  }
-  state.slicks = state.slicks.filter((s) => !s.dead && state.time - s.at < 26);
-}
-
-export function useItem(state, k) {
-  const item = k.item; k.item = null;
-  if (item === 'HOT AIR') {
-    k.boost = 1.7;
-    k.tyre = Math.max(0.02, k.tyre - 0.085 * k.stats.wear); // the dilemma, paid in tread
-    if (k.isPlayer) state.flash = 'HOT AIR — 8% OF YOUR TYRES, GONE FOR GOOD';
-  } else if (item === 'TAR CAKE') {
-    state.slicks.push({ x: k.x - Math.cos(k.angle) * 52, y: k.y - Math.sin(k.angle) * 52, owner: k, at: state.time });
-    if (k.isPlayer) state.flash = 'TAR CAKE DROPPED';
+// The live dilemma: [1] burn it (boost now + pocket the item, pay tread) or [2] save rubber.
+export function choose(R, k, burn) {
+  if (!k.crate) return;
+  if (burn) {
+    k.boost = Math.max(k.boost, BOOST_TIME);
+    if (k.item === null) k.item = k.crate.item;
+    k.burned++;
+    if (k.player) R.events.push('boost');
   } else {
-    const ahead = state.order?.find((o) => o !== k && o.position === k.position - 1);
-    if (ahead && ahead.spin <= 0) { ahead.spin = 1.0; if (k.isPlayer) state.flash = `BRAKE DUST — ${ahead.def.name.toUpperCase()} SPUN ONCE`; }
-    else if (k.isPlayer) state.flash = 'BRAKE DUST — NOBODY AHEAD TO BLIND';
+    k.saved++;
+    if (k.player) R.events.push('save');
+  }
+  k.crate = null;
+}
+
+export function useItem(R, k) {
+  if (k.item === null || k.finished) return;
+  const it = k.item;
+  k.item = null;
+  if (it === 0) { k.boost = Math.max(k.boost, BOOST_TIME); if (k.player) R.events.push('boost'); }
+  else if (it === 1) {
+    R.hazards.push({ x: k.x - Math.cos(k.a) * 30, y: k.y - Math.sin(k.a) * 30, t: 16, owner: k, grace: 0.8 });
+    if (k.player) R.events.push('tar');
+  } else {
+    for (const o of R.karts) if (o !== k && o.dist - k.dist > 0 && o.dist - k.dist < 700 && !o.finished) {
+      o.slow = Math.max(o.slow, 1.2);
+      R.fx.push({ type: 'dust', x: o.x, y: o.y, t: 1.2 });
+    }
+    if (k.player) R.events.push('dust');
   }
 }
+
+function drive(R, k, c, dt) {
+  const st = k.st, m = k.fxm, tf = k.tread / 100;
+  const grip = (0.14 + 0.86 * Math.pow(tf, 0.6)) * st.grip * m.grip * R.track.surface.grip * (k.spin > 0 ? 0.3 : 1);
+  const steerF = (0.18 + 0.82 * Math.pow(tf, 0.5)) * st.steer * m.steer;
+  let top = st.top * m.top * k.skill * (k.boost > 0 ? 1.32 + st.boostPower : 1) * (k.slow > 0 ? 0.55 : 1);
+  if (k.ai && !R.attract) top *= 1 + clamp((R.player.dist - k.dist) / 9000, -0.025, 0.035);
+  const hx = Math.cos(k.a), hy = Math.sin(k.a), nx = -hy, ny = hx;
+  let f = k.vx * hx + k.vy * hy, l = k.vx * nx + k.vy * ny;
+  const acc = st.accel * m.accel * (k.boost > 0 ? 1.7 : 1);
+  if (c.throttle > 0) f += acc * c.throttle * dt * clamp(1 - f / top, -2, 1);
+  if (c.brake) f -= (f > 0 ? 560 : 160) * dt;
+  f -= f * 0.32 * dt;
+  if (f < -90) f = -90;
+  const drifting = c.drift && f > 120 && Math.abs(c.steer) > 0.15;
+  const sf = clamp(Math.abs(f) / 150, 0, 1) * Math.sign(f || 1);
+  const pull = k.bend * 0.65;
+  let steer = c.steer + pull + (k.spin > 0 ? Math.sin(R.t * 30) * 1.5 : 0);
+  k.a += clamp(steer, -1.4, 1.4) * 2.5 * steerF * sf * (drifting ? 1.35 : 1) * dt;
+  l *= Math.exp(-(drifting ? 2.4 : 9) * grip * dt);
+  const w = R.track.weather;
+  const gust = w.wind * (1 - w.gust + w.gust * Math.sin(R.t * 0.9 + k.id));
+  k.vx = hx * f + nx * l + gust * dt * 0.6;
+  k.vy = hy * f + ny * l;
+  k.x += k.vx * dt;
+  k.y += k.vy * dt;
+  // Spending: boosts and drifts burn rubber that never comes back.
+  const scale = burnScale(k);
+  if (k.boost > 0) k.tread -= BURN.boost * scale * dt;
+  if (drifting) { k.tread -= BURN.drift * (100 / st.budget) * dt; k.driftT += dt; if (R.rnd() < 0.5) R.fx.push({ type: 'smoke', x: k.x - hx * 12, y: k.y - hy * 12, t: 0.6 }); }
+  else if (k.driftT > 0) { if (k.driftT > 0.9) k.boost = Math.max(k.boost, 0.4); k.driftT = 0; }
+  k.drift = drifting;
+  k.tread = Math.max(0, k.tread);
+  while (k.marks < TREAD_MARKS.length && k.tread < TREAD_MARKS[k.marks]) {
+    hurt(R, k, TREAD_PARTS[k.marks % 2], `tread under ${TREAD_MARKS[k.marks]}%`);
+    k.marks++;
+  }
+  k.speed = f;
+  for (const key of ['boost', 'slow', 'spin', 'hitCd', 'padCd']) if (k[key] > 0) k[key] -= dt;
+}
+
+function collide(R, k) {
+  const line = R.line, loc = locate(line, k), p = loc.p;
+  const lim = line.halfW + 6 - KR;
+  if (Math.abs(loc.lat) > lim) {
+    const side = Math.sign(loc.lat), nx = -p.ty * side, ny = p.tx * side, over = Math.abs(loc.lat) - lim;
+    k.x -= nx * over; k.y -= ny * over;
+    const vn = k.vx * nx + k.vy * ny;
+    if (vn > 0) {
+      k.vx -= nx * vn * 1.4; k.vy -= ny * vn * 1.4;
+      k.vx *= 0.86; k.vy *= 0.86;
+      if (vn > 40 && k.hitCd <= 0) {
+        // The wall bends the steering toward that side, for the rest of the race.
+        k.bend = clamp(k.bend + side * (0.03 + vn * 0.00026) * (1 - k.st.bendResist), -0.5, 0.5);
+        k.hitCd = 0.5; k.hits++;
+        hurt(R, k, WALL_PARTS[Math.floor(R.rnd() * WALL_PARTS.length)], 'wall hit');
+        if (vn > 170) hurt(R, k, RUN_PARTS[Math.floor(R.rnd() * RUN_PARTS.length)], 'hard wall hit');
+        if (k.player) R.events.push('wall');
+      }
+    }
+  }
+  let ds = loc.s - k.sPrev;
+  if (ds < -line.L / 2) ds += line.L;
+  if (ds > line.L / 2) ds -= line.L;
+  k.dist += ds; k.sPrev = loc.s;
+  for (const pd of R.pads) {
+    if (k.padCd <= 0 && Math.abs(k.x - pd.x) < 24 && Math.abs(k.y - pd.y) < 24 && Math.hypot(k.x - pd.x, k.y - pd.y) < 24) {
+      k.boost = Math.max(k.boost, PAD_TIME); k.padCd = 1;
+      if (k.player) R.events.push('pad');
+    }
+  }
+  for (const c of R.crates) {
+    // crates are per kart: the pack ahead can't hoard them, so mid-pack still faces the burn/save choice
+    if (c.gone[k.slot] > 0 || Math.abs(k.x - c.x) > 20 || Math.abs(k.y - c.y) > 20) continue;
+    c.gone[k.slot] = 3;
+    if (k.player) { if (!k.crate) { k.crate = { item: c.item, ttl: CRATE_TTL }; R.events.push('crate'); } }
+    else if (!k.finished) {
+      k.crate = { item: c.item };
+      const keen = k.tread > 45 ? 0.85 : k.tread > 22 ? 0.45 : 0.08;
+      choose(R, k, R.rnd() < keen + (k.place > 4 ? 0.1 : 0));
+    }
+  }
+  for (let i = R.hazards.length - 1; i >= 0; i--) {
+    const h = R.hazards[i];
+    if ((h.owner === k && h.grace > 0) || Math.hypot(k.x - h.x, k.y - h.y) > 20) continue;
+    k.slow = Math.max(k.slow, 0.9); k.spin = 0.5;
+    R.hazards.splice(i, 1);
+    if (k.player) R.events.push('tarhit');
+  }
+  if (!k.finished && k.dist >= R.laps * line.L) {
+    k.finished = true; k.time = R.t;
+    if (k.player) { R.endT = 3.5; R.events.push('finish'); }
+  }
+}
+
+export function step(R, dt, input) {
+  if (R.over) return;
+  if (R.countdown > 0) {
+    const before = Math.ceil(R.countdown);
+    R.countdown -= dt;
+    if (Math.ceil(R.countdown) !== before) R.events.push(R.countdown <= 0 ? 'go' : 'tick');
+    return;
+  }
+  R.t += dt;
+  for (const k of R.karts) {
+    let c;
+    if (k.ai || k.finished) c = aiControl(R, k);
+    else c = input;
+    if (k.finished) c.throttle = 0.35, c.use = false;
+    if (c.use) useItem(R, k);
+    drive(R, k, c, dt);
+  }
+  const ks = R.karts;
+  for (let i = 0; i < ks.length; i++) for (let j = i + 1; j < ks.length; j++) {
+    const a = ks[i], b = ks[j], dx = b.x - a.x, dy = b.y - a.y, d2 = dx * dx + dy * dy;
+    if (d2 > 4 * KR * KR || d2 === 0) continue;
+    const d = Math.sqrt(d2), nx = dx / d, ny = dy / d, push = (2 * KR - d) / 2;
+    a.x -= nx * push; a.y -= ny * push; b.x += nx * push; b.y += ny * push;
+    const rv = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
+    if (rv < 0) { a.vx += nx * rv * 0.8; a.vy += ny * rv * 0.8; b.vx -= nx * rv * 0.8; b.vy -= ny * rv * 0.8; }
+  }
+  for (const k of ks) collide(R, k);
+  rank(R);
+  for (const c of R.crates) for (let i = 0; i < 8; i++) if (c.gone[i] > 0) c.gone[i] -= dt;
+  for (const h of R.hazards) { h.t -= dt; h.grace -= dt; }
+  R.hazards = R.hazards.filter((h) => h.t > 0);
+  for (const f of R.fx) f.t -= dt;
+  R.fx = R.fx.filter((f) => f.t > 0);
+  const P = R.player;
+  if (P.crate && P.crate.ttl !== undefined) { P.crate.ttl -= dt; if (P.crate.ttl <= 0) choose(R, P, false); }
+  if (R.endT > 0) { R.endT -= dt; if (R.endT <= 0) R.over = true; }
+  if (R.t > 330) R.over = true;
+}
+
+// Debrief: position AND what each kart has left. Unfinished karts get an estimated time.
+export function results(R) {
+  rank(R);
+  return R.order.map((k) => {
+    const time = k.finished ? k.time : R.t + Math.max(0, R.laps * R.line.L - k.dist) / 260;
+    const score = (9 - k.place) * 9 + k.tread * 0.35 - Math.abs(k.bend) * 60 - k.faults.length * 2.5;
+    // thresholds tuned so hoarding rubber in P4 is an A, not an S: you must place AND keep tyres
+    const grade = score >= 86 ? 'S' : score >= 68 ? 'A' : score >= 50 ? 'B' : score >= 32 ? 'C' : 'D';
+    return { place: k.place, name: k.name, colour: k.colour, player: k.player, time, finished: k.finished, tread: k.tread, bend: k.bend, faults: k.faults, burned: k.burned, saved: k.saved, hits: k.hits, score, grade };
+  });
+}
+
+export const refitName = (id) => (REFITS[id] ? REFITS[id].name : '—');

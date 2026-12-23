@@ -1,46 +1,66 @@
-// BALD hand-in (Node 22, standard library only): copy game/ and screenshots/
-// beside this file into /output (MAKEFUN_OUTPUT_DIR outside the grader) and
-// write dossier.json with the kit's vendored library, unchanged.
-//
-// BALD: every boost burns tyres you can never replace, every wall bends your
-// steering for good — 1,152 races, 24 tracks, 8 karts, 36 refits, 48 faults.
-//
-// Local check:  mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
-// Play locally: node serve.ts   (then open the printed address)
-
-import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+// BALD hand-in: copy game/ and screenshots/ to $MAKEFUN_OUTPUT_DIR (default /output) and write
+// dossier.json with make.fun's own buildDossier, so the scorer's bytes and ours match.
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildDossier, DossierError, type DossierCaps } from './vendor/makefun-game.ts';
+import { deflateSync } from 'node:zlib';
+import { buildDossier } from './vendor/makefun-game.ts';
 
-const here = fileURLToPath(new URL('.', import.meta.url));
-const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const here = dirname(fileURLToPath(import.meta.url));
+const out = process.env.MAKEFUN_OUTPUT_DIR || '/output';
+const CAPS = { text_max_bytes: 163840, screenshots: { max: 4, max_bytes: 262144 }, game_max_files: 993, game_max_bytes: 50331648 };
+const IMAGE = /\.(png|jpe?g)$/i;
 
-// The scorer's caps for this bounty: judge text 160 KiB, at most 4
-// screenshots of 256 KiB, game/ within 993 entries and 48 MiB.
-const caps: DossierCaps = {
-  text_max_bytes: 163840,
-  screenshots: { max: 4, max_bytes: 262144 },
-  game_max_files: 993,
-  game_max_bytes: 50331648,
-  game_path_max_bytes: 1000,
-};
+// A minimal PNG (salt-white with a checker band) so a dossier can still be written before the
+// real renders exist. Only used when screenshots/ is missing or empty; the orchestrator replaces it.
+function placeholderPng(w: number, h: number): Buffer {
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = (b: Buffer): number => {
+    let c = 0xffffffff;
+    for (const x of b) c = crcTable[(c ^ x) & 0xff]! ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type: string, data: Buffer): Buffer => {
+    const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+    const sum = Buffer.alloc(4); sum.writeUInt32BE(crc(body));
+    return Buffer.concat([len, body, sum]);
+  };
+  const raw = Buffer.alloc((w * 3 + 1) * h);
+  for (let y = 0; y < h; y++) {
+    raw[y * (w * 3 + 1)] = 0;
+    for (let x = 0; x < w; x++) {
+      const band = y > h * 0.42 && y < h * 0.58;
+      const dark = band && ((x >> 3) + (y >> 3)) % 2 === 0;
+      const px = band ? (dark ? [29, 27, 24] : [255, 255, 255]) : [243, 240, 232];
+      raw.set(px, y * (w * 3 + 1) + 1 + x * 3);
+    }
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
 
 mkdirSync(out, { recursive: true });
-cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
-mkdirSync(join(out, 'screenshots'), { recursive: true });
-if (existsSync(join(here, 'screenshots'))) {
-  cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
+const gameOut = join(out, 'game'), shotsOut = join(out, 'screenshots');
+rmSync(gameOut, { recursive: true, force: true });
+rmSync(shotsOut, { recursive: true, force: true });
+cpSync(join(here, 'game'), gameOut, { recursive: true });
+mkdirSync(shotsOut, { recursive: true });
+
+const shotsIn = join(here, 'screenshots');
+const shots = existsSync(shotsIn) ? readdirSync(shotsIn).filter((n) => IMAGE.test(n) && !n.startsWith('.')).sort().slice(0, CAPS.screenshots.max) : [];
+if (shots.length) {
+  for (const n of shots) cpSync(join(shotsIn, n), join(shotsOut, n));
+} else {
+  console.warn('main.ts: no screenshots/ yet — writing a placeholder cover so the dossier can be built');
+  writeFileSync(join(shotsOut, '01-cover.png'), placeholderPng(320, 180));
 }
 
-try {
-  writeFileSync(join(out, 'dossier.json'), buildDossier(out, caps));
-  console.log('BALD dossier written to', join(out, 'dossier.json'));
-} catch (err) {
-  if (err instanceof DossierError) {
-    console.error(`dossier refused (${err.limit}): ${err.message}`);
-    process.exitCode = 1;
-  } else {
-    throw err;
-  }
-}
+const dossier = buildDossier(out, CAPS);
+writeFileSync(join(out, 'dossier.json'), dossier);
+console.log(`BALD: game/ + ${shots.length || 1} screenshot(s) copied, dossier.json ${dossier.length} bytes -> ${out}`);

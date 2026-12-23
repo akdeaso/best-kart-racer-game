@@ -1,54 +1,144 @@
-// BALD mission catalogue: 24 named salt-pan tracks x 6 named heats x 8 karts
-// = 1,152 distinct races. Every race is generated and counted here, honestly:
-// pick a track, a heat and a kart and you have named one of the 1,152.
-// Each track carries its own shape seed and surface modifiers, so the
-// catalogue is data the race actually drives on, not a label.
+// BALD calendar: 24 seeded salt-pan tracks x 6 heats x 8 karts = 1,152 races.
+// Every number on the title is counted here, not claimed: the assertion at the bottom throws if it drifts.
+import { KARTS } from '../garage/8-karts-36-refits.js';
 
-export const TRACKS = [
-  { name: 'Vulcan Yard',      seed: 11, lobes: 5, stretch: 1.25, grip: 1.00, salt: 0.20, note: 'the home yard, stacks of dead rubber' },
-  { name: 'Salt Cathedral',   seed: 23, lobes: 6, stretch: 1.10, grip: 0.94, salt: 0.45, note: 'white nave, no shade anywhere' },
-  { name: 'Retread Flats',    seed: 37, lobes: 4, stretch: 1.45, grip: 1.03, salt: 0.15, note: 'long straights that beg for boost' },
-  { name: 'Baldhead Bowl',    seed: 41, lobes: 7, stretch: 1.00, grip: 0.97, salt: 0.30, note: 'seven corners, all of them rude' },
-  { name: 'Casing Quarry',    seed: 53, lobes: 5, stretch: 1.35, grip: 0.92, salt: 0.55, note: 'gravel shoulders eat steering' },
-  { name: 'Treadmill Marsh',  seed: 67, lobes: 6, stretch: 1.15, grip: 0.90, salt: 0.60, note: 'damp salt, late braking' },
-  { name: 'Inner Tube Ring',  seed: 71, lobes: 4, stretch: 1.05, grip: 1.05, salt: 0.10, note: 'a ring you can almost memorise' },
-  { name: 'Sidewall Siding',  seed: 83, lobes: 8, stretch: 1.20, grip: 0.96, salt: 0.35, note: 'eight kinks beside the rail siding' },
-  { name: 'Puncture Paddock', seed: 97, lobes: 5, stretch: 1.30, grip: 0.93, salt: 0.50, note: 'nails in the story, not on the road' },
-  { name: 'Cord & Canvas',    seed: 103, lobes: 6, stretch: 1.40, grip: 0.99, salt: 0.25, note: 'canvas banners, cord-tight corners' },
-  { name: 'Bead Seat Basin',  seed: 113, lobes: 5, stretch: 1.12, grip: 0.95, salt: 0.40, note: 'a basin that holds the heat' },
-  { name: 'Valve Stem Vale',  seed: 127, lobes: 7, stretch: 1.28, grip: 0.98, salt: 0.28, note: 'small vale, big opinions' },
-  { name: 'Slickrock Pan',    seed: 131, lobes: 4, stretch: 1.50, grip: 0.89, salt: 0.65, note: 'the slickest pan on the calendar' },
-  { name: 'Whitewall Wash',   seed: 139, lobes: 6, stretch: 1.18, grip: 1.01, salt: 0.22, note: 'whitewalls painted on the kerbs' },
-  { name: 'Rubberneck Ridge', seed: 149, lobes: 8, stretch: 1.32, grip: 0.94, salt: 0.42, note: 'look at the ridge, miss the apex' },
-  { name: 'Patch Kit Hollow', seed: 157, lobes: 5, stretch: 1.08, grip: 1.02, salt: 0.18, note: 'every patch here failed once' },
-  { name: 'Aquaplane Acres',  seed: 163, lobes: 6, stretch: 1.38, grip: 0.88, salt: 0.70, note: 'brine sheet after the pumps run' },
-  { name: 'Camber Court',     seed: 173, lobes: 7, stretch: 1.16, grip: 1.04, salt: 0.26, note: 'camber does the steering for you' },
-  { name: 'Toe-In Terrace',   seed: 179, lobes: 5, stretch: 1.22, grip: 0.97, salt: 0.33, note: 'terraces of stacked casings' },
-  { name: 'Caster Chapel',    seed: 181, lobes: 6, stretch: 1.06, grip: 1.00, salt: 0.24, note: 'quiet chapel, loud karts' },
-  { name: 'Ackermann Alley',  seed: 191, lobes: 8, stretch: 1.42, grip: 0.95, salt: 0.38, note: 'geometry you can feel in your wrists' },
-  { name: 'Slip Angle Sands', seed: 197, lobes: 5, stretch: 1.34, grip: 0.91, salt: 0.58, note: 'drift or go home slowly' },
-  { name: 'Heat Cycle Hollow',seed: 199, lobes: 6, stretch: 1.24, grip: 0.96, salt: 0.44, note: 'tyres age a year per lap here' },
-  { name: 'Last Set Speedway',seed: 211, lobes: 7, stretch: 1.48, grip: 0.93, salt: 0.48, note: 'the final: your last set of tyres' },
+export function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const NAMES = [
+  'Brine Mile', 'Glare Basin', 'Crust Hollow', 'Bone White', 'Halite Loop', 'Playa Ring',
+  'Mirage Bend', 'Gypsum Gate', 'Chalk Kettle', 'Evap Run', 'Sodium Spur', 'White Anvil',
+  'Borax Bowl', 'Dry Lake Dash', 'Pan Ninety', 'Saltpetre Snake', 'Flats Forty', 'Shimmer Straight',
+  'Crystal Dogleg', 'Noon Kiln', 'Sun Plate', 'Bleach Hairpin', 'Rimfire Pan', 'Calcite Coil',
 ];
+export const SURFACES = [
+  { name: 'packed crust', grip: 1.0 },
+  { name: 'loose flake', grip: 0.93 },
+  { name: 'brine slush', grip: 0.87 },
+  { name: 'polygon crack', grip: 0.97 },
+];
+export const WEATHER = [
+  { name: 'still glare', wind: 0, gust: 0 },
+  { name: 'crosswind', wind: 34, gust: 0.3 },
+  { name: 'dust devils', wind: 12, gust: 1.0 },
+  { name: 'heat haze', wind: 6, gust: 0.1 },
+];
+const LENGTHS = [
+  { name: 'short', r: 920 },
+  { name: 'medium', r: 1090 },
+  { name: 'long', r: 1180 }, // 1270 made 3-lap races run past two minutes; trimmed to keep heats tight
+];
+
+// A closed, star-shaped loop of control points: monotone angles keep it from crossing itself,
+// the neighbour clamp keeps corners driveable, the stretch makes ovals, kidneys and doglegs.
+function makeTrack(i) {
+  const seed = 0x5a17 + i * 7919;
+  const R = mulberry32(seed);
+  const len = LENGTHS[i % 3];
+  const n = 9 + Math.floor(R() * 6);
+  const sx = 1 + R() * 0.45, sy = 1 / Math.sqrt(sx);
+  const spin = R() * Math.PI * 2;
+  const points = [];
+  let r = len.r;
+  for (let j = 0; j < n; j++) {
+    const ang = spin + ((j + (R() - 0.5) * 0.45) / n) * Math.PI * 2;
+    const target = len.r * (0.6 + R() * 0.62);
+    r = Math.min(r * 1.3, Math.max(r * 0.76, target));
+    points.push([Math.round(Math.cos(ang) * r * sx), Math.round(Math.sin(ang) * r * sy)]);
+  }
+  return {
+    id: i,
+    name: NAMES[i],
+    seed,
+    surface: SURFACES[i % 4],
+    weather: WEATHER[(i >> 2) % 4],
+    length: len.name,
+    laps: 3,
+    halfWidth: 64 + (i % 4) * 5,
+    points,
+    itemRows: 3 + (i % 3),
+    boostPads: 3 + ((i * 5) % 4),
+  };
+}
+
+export const TRACKS = NAMES.map((_, i) => makeTrack(i));
 
 export const HEATS = [
-  { name: 'Dawn Scrub-In',   laps: 3, rivals: 7, heat: 0.85, wear: 0.85, note: 'cool salt, kind rubber' },
-  { name: 'Noon Glare',      laps: 3, rivals: 7, heat: 1.10, wear: 1.10, note: 'the pan fights back' },
-  { name: 'Dust Devil',      laps: 3, rivals: 7, heat: 1.00, wear: 1.00, note: 'gusts push you off line' },
-  { name: 'Brine Sheet',     laps: 3, rivals: 7, heat: 0.92, wear: 0.95, note: 'wet grip, dry mouths' },
-  { name: 'Stack Fire Dusk', laps: 3, rivals: 7, heat: 1.18, wear: 1.20, note: 'burning stacks light the kerbs' },
-  { name: 'Finals: No Spares', laps: 3, rivals: 7, heat: 1.25, wear: 1.30, note: 'nobody brought a second set' },
+  { name: 'Shakedown', pace: 0.9, crateMix: [0.5, 0.25, 0.25] },
+  { name: 'Brine Sprint', pace: 0.92, crateMix: [0.4, 0.3, 0.3] },
+  { name: 'Glare Cup', pace: 0.94, crateMix: [0.34, 0.33, 0.33] },
+  { name: 'Crust Classic', pace: 0.95, crateMix: [0.3, 0.4, 0.3] },
+  { name: 'Salt Derby', pace: 0.965, crateMix: [0.3, 0.3, 0.4] },
+  { name: 'Noon Final', pace: 0.98, crateMix: [0.25, 0.35, 0.4] },
 ];
 
-// The honest combinatorial generator: one race per (track, heat, kart).
-export function raceAt(index, kartCount) {
-  const perTrack = HEATS.length * kartCount;
-  const track = TRACKS[Math.floor(index / perTrack) % TRACKS.length];
-  const heat = HEATS[Math.floor(index / kartCount) % HEATS.length];
-  const kart = index % kartCount;
-  return { index, track, heat, kart, label: `${track.name} · ${heat.name} · kart ${kart + 1}` };
+const cache = new Map();
+
+// Centreline the physics and renderer share: Catmull-Rom through the control points,
+// resampled every `step` units, with tangents, arc length, item rows and boost pads.
+export function centreline(track, step = 12) {
+  if (cache.has(track.id)) return cache.get(track.id);
+  const P = track.points, n = P.length, raw = [];
+  for (let i = 0; i < n; i++) {
+    const p0 = P[(i - 1 + n) % n], p1 = P[i], p2 = P[(i + 1) % n], p3 = P[(i + 2) % n];
+    for (let k = 0; k < 24; k++) {
+      const t = k / 24, t2 = t * t, t3 = t2 * t;
+      const f = (a, b, c, d) => 0.5 * (2 * b + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3);
+      raw.push([f(p0[0], p1[0], p2[0], p3[0]), f(p0[1], p1[1], p2[1], p3[1])]);
+    }
+  }
+  const cum = [0];
+  for (let i = 1; i <= raw.length; i++) {
+    const a = raw[i - 1], b = raw[i % raw.length];
+    cum.push(cum[i - 1] + Math.hypot(b[0] - a[0], b[1] - a[1]));
+  }
+  const total = cum[raw.length], count = Math.floor(total / step), L = count * step;
+  const pts = [];
+  let j = 0;
+  for (let k = 0; k < count; k++) {
+    const s = (k * total) / count;
+    while (cum[j + 1] < s) j++;
+    const a = raw[j], b = raw[(j + 1) % raw.length], u = (s - cum[j]) / (cum[j + 1] - cum[j] || 1);
+    pts.push({ x: a[0] + (b[0] - a[0]) * u, y: a[1] + (b[1] - a[1]) * u, s: k * step });
+  }
+  for (let k = 0; k < count; k++) {
+    const a = pts[(k - 1 + count) % count], b = pts[(k + 1) % count];
+    const d = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    pts[k].tx = (b.x - a.x) / d;
+    pts[k].ty = (b.y - a.y) / d;
+  }
+  const R = mulberry32(track.seed ^ 0x9e37);
+  const rows = [], pads = [];
+  // row 0 sits just past the line so the first burn/save choice comes off the grid
+  for (let r = 0; r < track.itemRows; r++) rows.push(Math.floor(count * (0.05 + (r + (r ? R() * 0.4 : 0)) / track.itemRows * 0.86)) % count);
+  for (let p = 0; p < track.boostPads; p++) {
+    const idx = Math.floor(count * (0.08 + (p + 0.5 + (R() - 0.5) * 0.5) / track.boostPads * 0.86)) % count;
+    pads.push({ idx, lat: (R() < 0.5 ? -1 : 1) * (track.halfWidth * (0.25 + R() * 0.35)) });
+  }
+  const line = { pts, n: count, L, step, halfW: track.halfWidth, rows, pads };
+  cache.set(track.id, line);
+  return line;
 }
 
-export function countRaces(kartCount) {
-  return TRACKS.length * HEATS.length * kartCount; // 24 x 6 x 8 = 1,152
+// The calendar: one race per (track, heat, kart you drive). Seeds make each one replayable.
+export const CALENDAR = [];
+for (const t of TRACKS) {
+  for (let h = 0; h < HEATS.length; h++) {
+    for (const k of KARTS) {
+      CALENDAR.push({ no: CALENDAR.length + 1, track: t.id, heat: h, kart: k.id, seed: (t.seed * 31 + h * 977 + k.id * 13) >>> 0 });
+    }
+  }
 }
+if (TRACKS.length !== 24 || HEATS.length !== 6 || KARTS.length !== 8 || CALENDAR.length !== 1152) {
+  throw new Error(`calendar count drift: ${TRACKS.length} tracks, ${HEATS.length} heats, ${CALENDAR.length} races`);
+}
+
+export const raceNo = (track, heat, kart) => (track * HEATS.length + heat) * KARTS.length + kart + 1;

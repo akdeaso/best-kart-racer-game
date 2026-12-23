@@ -4,47 +4,83 @@
 [![rank](https://make.fun/badge/best-kart-racer-game-20261222-1600/akdeaso/best-kart-racer-game/rank.svg)](https://make.fun/bounty/best-kart-racer-game-20261222-1600)
 [![reward](https://make.fun/badge/best-kart-racer-game-20261222-1600/akdeaso/best-kart-racer-game/reward.svg)](https://make.fun/bounty/best-kart-racer-game-20261222-1600)
 
-An original kart racer for the browser, made for the make.fun bounty
-[Make the best kart racer game](https://make.fun/bounty/best-kart-racer-game-20261222-1600).
+**Every boost burns tyres you can never replace, every wall bends your steering for good:
+1,152 races, 24 tracks, 8 karts, 36 refits, 48 faults.**
 
-**Every boost burns tyres you can never replace. Every wall bends your
-steering for good.**
+A noon kart championship on a white salt pan. Eight coloured karts, three laps, and one set of
+tyres for the whole race. There are no spares and no repairs.
 
-BALD is a noon salt-pan kart championship over **1,152 races — 24 tracks ×
-6 heats × 8 karts**, generated and counted in
-`game/src/missions/1152-races-24-tracks-6-heats.js`. The garage holds
-**8 named karts and 36 named refits**
-(`game/src/garage/8-karts-36-refits.js`), and the damage ledger knows
-**12 parts × 4 grades = 48 faults** (`game/src/damage/12-parts-48-faults.js`).
-There are no spare tyres anywhere in the game: a HOT AIR boost or a boost
-pad pays for its speed in tread, grip falls as the rubber thins, and a wall
-bends the steering so the kart pulls to one side until the flag. When an
-item crate opens you choose live — **[1] burn it** or **[2] save rubber** —
-and the debrief grades you on your position and on what is left of the kart.
+## The dilemma
 
-![Lap 2, P3, item crate open: burn the boost or save the tyre](screenshots/1-cover.jpg)
+- **Tyre tread (100% → 0%)** is a finite resource shown at the top left at all times. Item boosts,
+  boost pads and drifting burn it permanently. Grip and steering fade as the tread thins; at 0%
+  the kart barely turns. Your tyres also turn glossy grey on track as they go bald.
+- **Steering bend.** Every wall hit bends the steering toward that wall, and the kart keeps
+  pulling to that side until the finish. The bend gauge shows the damage in degrees.
+- **Crates.** Driving through one opens a live choice on screen:
+  **[1] BURN IT** gives you a boost now and pockets the crate's item, at a tread cost shown in the
+  prompt. **[2] SAVE RUBBER** leaves your tyres alone. If you don't choose, the prompt times out
+  as a save.
+- **Items** (SPACE or click to use): **HOT AIR** is another boost, which burns more tread.
+  **TAR CAKE** drops a slick behind you. **BRAKE DUST** slows every rival up to 700 units ahead.
+- **Faults.** Wall hits and tread crossing 75/50/25/8% add faults from a 48-entry ledger
+  (12 parts × 4 grades). Each fault cuts grip, steering, top speed or acceleration.
+- **Debrief** grades all 8 karts on finishing position *and* remaining tread, bend and faults.
+  Burning everything can win the race and still earn a D.
 
-| 8 karts on the grid, finish ahead | Garage: 8 karts, 36 refits | Debrief ledger and grade |
-| --- | --- | --- |
-| ![Grid start with item crates and the finish checker](screenshots/2-race.jpg) | ![Garage with the refit wall](screenshots/3-garage.jpg) | ![Debrief: tyre, bend and faults for all 8](screenshots/4-debrief.jpg) |
+Seven AI karts race the same rules: they burn their own tread on boosts and drifts, scrape walls,
+pick up faults, and decide at each crate whether to burn it or save rubber. Rubber-banding is
+capped at ±3.5% top speed.
 
-## Play
+## Controls
 
-Open `game/index.html` in a desktop browser (or `node serve.ts` and open
-the printed address). No network, no build step, no assets to load.
+| Key | Action |
+| --- | --- |
+| W / ↑, S / ↓ | accelerate, brake/reverse |
+| A D / ← → | steer |
+| Shift | drift (burns tread; a long drift ends in a short boost) |
+| Space / click | use held item |
+| 1 / 2 | crate: burn it / save rubber |
+| hold mouse | steer toward the pointer and accelerate |
+| G | garage (karts and refits) |
+| R | restart race |
+| M | mute |
+| title: ← → / ↑ ↓ | choose track / heat; Enter starts |
+| debrief: N | next heat |
 
-- **WASD / arrow keys** — drive · **Shift** — drift (scrubs tread)
-- **Space / click** — use item: HOT AIR boost, TAR CAKE slick, BRAKE DUST
-- **[1] / [2]** — burn the boost or save rubber, live, every crate
-- **G** — garage (8 karts, 36 refits) · **R** — restart · **M** — mute
-- **Hold mouse** — steer toward the pointer side and accelerate
+## Counted content (each module asserts its own counts)
 
-3 laps, 8 karts, item rows and boost pads on every circuit, a lap counter,
-live order, minimap, and a finish you can cross first — on tyres that only
-ever get balder.
+- `game/src/missions/1152-races-24-tracks-6-heats.js`: 24 named tracks. Each one has a
+  surface, weather, length and lap count, a closed control-point loop generated from its seed, and
+  its crate-row and boost-pad counts. The loop becomes the Catmull-Rom centreline that the
+  physics and renderer use. With 6 heats and 8 karts that makes a calendar of
+  24 × 6 × 8 = **1,152 races**, checked by an assertion.
+- `game/src/garage/8-karts-36-refits.js`: **8 karts** with distinct top speed, acceleration,
+  grip, steering, tread budget and colour, plus **36 refits** (6 slots × 6). Every refit changes
+  stats and costs starting tread, so fitting one is itself a spend.
+- `game/src/damage/12-parts-48-faults.js`: **12 parts × 4 grades = 48 named faults**, each with
+  a handling effect.
 
-## Hand in
+## Files
 
-`mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts` copies `game/` and
-`screenshots/` to `out/` and writes `out/dossier.json` with the kit's
-vendored `vendor/makefun-game.ts`, unchanged.
+- `game/index.html`, `game/src/main.js` (screens, input, loop), `race.js` (simulation),
+  `render.js` (canvas world and HUD), `sound.js` (WebAudio bleeps), `shots.js` (screenshot modes)
+- Screenshot modes: `?shot=cover`, `?shot=race`, `?shot=garage`, `?shot=debrief`
+- No libraries, fonts, images or network requests.
+
+## Play locally
+
+```sh
+node serve.ts          # http://localhost:8080
+```
+
+## Hand-in
+
+```sh
+MAKEFUN_OUTPUT_DIR=/output node main.ts
+```
+
+This copies `game/` and `screenshots/` into the output directory and writes `dossier.json` with
+make.fun's `buildDossier` (`vendor/makefun-game.ts`, unchanged).
+
+MIT licensed.

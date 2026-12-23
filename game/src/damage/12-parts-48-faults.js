@@ -1,61 +1,50 @@
-// BALD damage catalogue: 12 named parts x 4 grades of fault = 48 faults.
-// Damage is permanent for the whole race. Boost burns tyre tread that never
-// comes back; a wall bends the steering and the kart pulls that way until
-// the flag. The debrief grades you on what is left of the kart.
+// BALD damage ledger: 12 parts x 4 grades = 48 named faults. Faults only ever get worse.
+// Wall hits strain the front end; thinning tread scars the tyres. Nothing is repaired mid-race.
 
 export const PARTS = [
-  'front-left tyre', 'front-right tyre', 'rear-left tyre', 'rear-right tyre',
-  'steering column', 'tie-rod', 'front axle', 'rear axle',
-  'seat rails', 'exhaust', 'brake disc', 'chain guard',
+  { name: 'Front tyres', fx: { grip: -0.1, steer: -0.06 } },
+  { name: 'Rear tyres', fx: { grip: -0.12, accel: -0.04 } },
+  { name: 'Steering rack', fx: { steer: -0.16 } },
+  { name: 'Tie rods', fx: { steer: -0.1, grip: -0.03 } },
+  { name: 'Front axle', fx: { grip: -0.06, top: -0.03 } },
+  { name: 'Rear axle', fx: { accel: -0.08, top: -0.02 } },
+  { name: 'Chassis rails', fx: { grip: -0.05, steer: -0.05 } },
+  { name: 'Nose cone', fx: { top: -0.04 } },
+  { name: 'Side pods', fx: { top: -0.03, grip: -0.02 } },
+  { name: 'Exhaust', fx: { accel: -0.07 } },
+  { name: 'Seat mount', fx: { steer: -0.05, accel: -0.03 } },
+  { name: 'Throttle cable', fx: { accel: -0.1, top: -0.02 } },
 ];
+export const GRADES = ['Scuffed', 'Strained', 'Bent', 'Wrecked'];
+const SCALE = [0.25, 0.5, 0.75, 1];
 
-const GRADES = [
-  { grade: 'scuffed', pull: 0.004, gripLoss: 0.01 },
-  { grade: 'bent', pull: 0.010, gripLoss: 0.025 },
-  { grade: 'cracked', pull: 0.018, gripLoss: 0.045 },
-  { grade: 'folded', pull: 0.030, gripLoss: 0.075 },
-];
+export const FAULTS = [];
+PARTS.forEach((p, pi) => GRADES.forEach((g, gi) => {
+  const effect = {};
+  for (const [k, v] of Object.entries(p.fx)) effect[k] = +(v * SCALE[gi]).toFixed(3);
+  const desc = Object.entries(effect).map(([k, v]) => `${Math.round(v * 100)}% ${k}`).join(', ');
+  FAULTS.push({ id: FAULTS.length, part: pi, grade: gi, name: `${g} ${p.name.toLowerCase()}`, effect, desc });
+}));
+if (PARTS.length !== 12 || GRADES.length !== 4 || FAULTS.length !== 48) throw new Error('fault count drift');
 
-// The honest generator: every part can fail in every grade, named in full.
-export const FAULTS = PARTS.flatMap((part, p) =>
-  GRADES.map((g, i) => ({
-    id: p * 4 + i,
-    part,
-    grade: g.grade,
-    name: `${part} ${g.grade}`,
-    pull: g.pull,
-    gripLoss: g.gripLoss,
-  })),
-);
+export const WALL_PARTS = [2, 3, 4, 6, 7, 8, 10];
+export const TREAD_PARTS = [0, 1];
+export const RUN_PARTS = [5, 9, 11];
 
-export function faultFor(partIndex, severity) {
-  const grade = Math.max(0, Math.min(3, Math.floor(severity)));
-  return FAULTS[partIndex * 4 + grade];
+export const newLedger = () => new Array(PARTS.length).fill(-1);
+
+// Worsen one part by a grade; returns the fault now standing on it.
+export function addFault(ledger, part) {
+  ledger[part] = Math.min(3, ledger[part] + 1);
+  return FAULTS[part * 4 + ledger[part]];
 }
 
-// A wall hit picks the part it hit hardest; severity grows with impact speed.
-export function wallFault(impactSpeed, side) {
-  const partIndex = side < 0 ? 4 : 5; // steering column / tie-rod take the bend
-  const severity = impactSpeed > 260 ? 3 : impactSpeed > 190 ? 2 : impactSpeed > 120 ? 1 : 0;
-  return faultFor(partIndex, severity);
-}
-
-// Tyre state in words, for the HUD and the debrief ledger.
-export function tyreWord(tyre) {
-  if (tyre > 0.75) return 'fresh-ish';
-  if (tyre > 0.55) return 'worn';
-  if (tyre > 0.35) return 'thin';
-  if (tyre > 0.15) return 'bald';
-  return 'canvas showing';
-}
-
-// Debrief grade: position first, then what the kart has left.
-export function debriefGrade(position, tyre, bend, faults) {
-  let score = (9 - position) * 10 + tyre * 22 - Math.abs(bend) * 260 - faults * 2;
-  if (position === 1 && tyre > 0.35) score += 8;
-  if (score >= 92) return 'S';
-  if (score >= 76) return 'A';
-  if (score >= 60) return 'B';
-  if (score >= 44) return 'C';
-  return 'D';
+// Combined multipliers of every standing fault (only the worst grade per part counts).
+export function ledgerEffect(ledger) {
+  const m = { grip: 1, steer: 1, top: 1, accel: 1 };
+  ledger.forEach((g, pi) => {
+    if (g < 0) return;
+    for (const [k, v] of Object.entries(FAULTS[pi * 4 + g].effect)) m[k] *= 1 + v;
+  });
+  return m;
 }
